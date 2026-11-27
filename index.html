@@ -131,6 +131,7 @@
   dt { color: var(--muted); font-size: 14px; padding-top: 1px; }
   dd { margin: 0; }
   dd a { color: var(--jade); font-size: 14px; }
+  .fixed { padding: 13px 16px; border-radius: 14px; background: var(--celadon); box-shadow: inset 0 0 0 1px var(--jade); }
   .loading { color: var(--muted); padding: 32px 0; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
@@ -247,12 +248,23 @@ function renderForm(isEdit) {
   const urlCity = params.get('city');
   const pre = isEdit ? booking
     : { city: cfg.cities[urlCity] ? urlCity : '', slot: '', name: '', phone: '', people: 1 };
+  // 連結有帶 city（或正在修改既有報名）時，鎖定場次，不讓客人更換
+  const lockedCity = isEdit ? booking.city : (cfg.cities[urlCity] ? urlCity : '');
   const noBookingNote = !isEdit && params.get('mode') === 'manage'
     ? '<p class="banner">目前沒有您的報名資料，可以直接在下方報名。</p>' : '';
 
   app.innerHTML = `
     ${noBookingNote}
     <form id="f" novalidate>
+      ${lockedCity ? `
+      <section class="block">
+        <h2>活動場次</h2>
+        <input type="hidden" name="city" value="${lockedCity}">
+        <div class="fixed">
+          <span class="main">${esc(cfg.cities[lockedCity].name)}　${esc(cfg.cities[lockedCity].dateLabel)}</span>
+          <span class="sub">${esc(cfg.cities[lockedCity].store)}｜${esc(cfg.cities[lockedCity].address)}</span>
+        </div>
+      </section>` : `
       <section class="block">
         <h2>選擇場次</h2>
         <fieldset><legend class="sr">場次</legend><div class="choices">
@@ -265,7 +277,7 @@ function renderForm(isEdit) {
               </span></label>
             </div>`).join('')}
         </div></fieldset>
-      </section>
+      </section>`}
 
       <section class="block">
         <h2>選擇時段</h2>
@@ -306,9 +318,14 @@ function renderForm(isEdit) {
   f.onsubmit = submitForm;
 }
 
+function selectedCity() {
+  const el = document.querySelector('input[name=city][type=hidden]') || document.querySelector('input[name=city]:checked');
+  return el ? el.value : '';
+}
+
 function renderSlots(keep) {
   const box = document.getElementById('slots');
-  const city = (document.querySelector('input[name=city]:checked') || {}).value;
+  const city = selectedCity();
   if (!city) { box.innerHTML = '<p class="sub">請先選擇場次。</p>'; return; }
   box.innerHTML = Object.entries(cfg.slots).map(([k, s]) => {
     const i = slotInfo(city, k);
@@ -330,7 +347,7 @@ function renderSlots(keep) {
 
 function updateHint() {
   const hint = document.getElementById('hint');
-  const city = (document.querySelector('input[name=city]:checked') || {}).value;
+  const city = selectedCity();
   const slot = (document.querySelector('input[name=slot]:checked') || {}).value;
   const people = Number((document.querySelector('input[name=people]:checked') || {}).value || 1);
   hint.hidden = true;
