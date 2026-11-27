@@ -182,7 +182,40 @@
 })();
 
 const app = document.getElementById('app');
-let idToken = '', cfg = null, avail = null, booking = null, bookings = [], params = null, editing = false;
+let idToken = '', uid = '', cfg = null, avail = null, booking = null, bookings = [], params = null, editing = false;
+let ready = false;   // 後台的即時名額是否已經載入
+
+/* 內建的活動資料：讓頁面一打開就能顯示表單，不必等後台回應。
+   後台資料載入後會自動以 Code.gs 的 CONFIG 為準更新，修改活動資訊時這裡也請一起改。 */
+const FALLBACK_CONFIG = {
+  cities: {
+    kh: { name: '高雄場', store: '璧時尚 高雄店', dateLabel: '1/9（六）', phone: '07-236-8758',
+          address: '高雄市新興區中正三路156號（美麗島站 8 號出口）' },
+    tc: { name: '台中場', store: '璧時尚 台中店', dateLabel: '1/16（六）', phone: '04-2452-5668',
+          address: '台中市西屯區黎明路三段171號' },
+    tp: { name: '台北場', store: '璧時尚 台北店', dateLabel: '1/23（六）', phone: '02-2343-5388',
+          address: '台北市大安區新生南路二段10號1樓（近大安森林公園站）' },
+  },
+  slots: { A: { name: '場次一', time: '13:00–15:40' }, B: { name: '場次二', time: '15:40–18:15' } },
+  editHours: 72,
+};
+
+// LIFF 剛開啟時，網址參數會暫時包在 liff.state 裡
+function readParams() {
+  const p = new URLSearchParams(location.search);
+  const st = p.get('liff.state');
+  if (st && st.includes('?')) return new URLSearchParams(st.slice(st.indexOf('?')));
+  return p;
+}
+
+const CACHE_KEY = 'bi-vip-status';
+function readCache() {
+  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); return c && c.uid === uid ? c.data : null; }
+  catch (_) { return null; }
+}
+function writeCache(data) {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ uid, data })); } catch (_) {}
+}
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -194,24 +227,45 @@ async function api(action, data = {}) {
 }
 
 async function start() {
+  // 1. 先用內建資料立刻畫出頁面
+  params = readParams();
+  cfg = FALLBACK_CONFIG;
+  renderMain();
   try {
     await liff.init({ liffId: LIFF_ID });
     if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
-    params = new URLSearchParams(location.search);
+    params = readParams();
+    idToken = liff.getIDToken();
+    uid = (liff.getDecodedIDToken() || {}).sub || '';
+    // 2. 查詢名額和確認好友狀態同時進行
+    const statusPromise = api('status');
+    const cached = readCache();
+    if (cached) applyStatus(cached);
     const fr = await liff.getFriendship();
     if (!fr.friendFlag) { renderFriendGate(); return; }
-    await load();
+    await load(statusPromise);
   } catch (e) {
     renderError(e.message || '頁面載入失敗。');
   }
 }
 
-async function load() {
-  idToken = liff.getIDToken();
-  app.innerHTML = '<p class="loading">載入中…</p>';
-  const r = await api('status');
+async function load(statusPromise) {
+  const r = await (statusPromise || api('status'));
   if (!r.ok) throw new Error(r.error);
+  writeCache(r);
+  ready = true;
+  applyStatus(r);
+}
+
+// 套用後台資料並重畫畫面，保留客人已經填寫的內容
+function applyStatus(r) {
+  const keep = captureForm();
   cfg = r.config; avail = r.availability; bookings = r.bookings || [];
+  renderMain();
+  restoreForm(keep);
+}
+
+function renderMain() {
   const urlCity = linkCity();
   if (urlCity) {
     const b = bookings.find(x => x.city === urlCity);
@@ -221,6 +275,27 @@ async function load() {
   } else {
     renderForm(false);
   }
+}
+
+function captureForm() {
+  const f = document.getElementById('f');
+  if (!f || editing) return null;
+  const fd = new FormData(f);
+  return { name: fd.get('name'), phone: fd.get('phone'), people: fd.get('people'), slot: fd.get('slot'), city: fd.get('city') };
+}
+
+function restoreForm(k) {
+  const f = document.getElementById('f');
+  if (!k || !f || editing) return;
+  if (k.name) f.elements.name.value = k.name;
+  if (k.phone) f.elements.phone.value = k.phone;
+  const city = f.querySelector(`input[name=city][value="${k.city}"]:not([disabled])`);
+  if (city && city.type === 'radio') { city.checked = true; renderSlots(k.slot); }
+  const slot = f.querySelector(`input[name=slot][value="${k.slot}"]:not([disabled])`);
+  if (slot) slot.checked = true;
+  const people = f.querySelector(`input[name=people][value="${k.people}"]`);
+  if (people) people.checked = true;
+  updateHint();
 }
 
 // 連結上帶的場次（kh／tc／tp），沒有帶或不正確時回傳空字串
@@ -248,6 +323,7 @@ function renderFriendGate() {
 
 /* ---------- 報名／修改表單 ---------- */
 function slotInfo(city, slot) {
+  if (!avail) return null;
   const a = avail[city][slot];
   let left = a.left, waitLeft = a.waitLeft;
   if (editing && booking.city === city && booking.slot === slot) {
@@ -321,7 +397,7 @@ function renderForm(isEdit) {
 
       <p class="notice">您填寫的姓名與手機只會用在這次活動的聯繫與報到。</p>
       <p class="error" id="err" role="alert"></p>
-      <button class="btn" type="submit" id="submit">${isEdit ? '儲存修改' : '送出報名'}</button>
+      <button class="btn" type="submit" id="submit" ${ready ? '' : 'disabled'}>${!ready ? '名額確認中…' : isEdit ? '儲存修改' : '送出報名'}</button>
       ${isEdit ? '<button class="btn quiet" type="button" id="back">返回</button>' : ''}
     </form>`;
 
@@ -343,13 +419,16 @@ function renderSlots(keep) {
   const box = document.getElementById('slots');
   const city = selectedCity();
   if (!city) { box.innerHTML = '<p class="sub">請先選擇場次。</p>'; return; }
+  let allFull = !!avail && avail[city].open;
   box.innerHTML = Object.entries(cfg.slots).map(([k, s]) => {
     const i = slotInfo(city, k);
     let side, disabled = false, low = false;
-    if (!i.open) { side = '報名已截止'; disabled = true; }
+    if (!i) { side = '查詢名額中…'; }
+    else if (!i.open) { side = '報名已截止'; disabled = true; }
     else if (i.left > 0) { side = `尚餘 ${i.left} 位`; low = i.left <= 3; }
     else if (i.waitLeft > 0) { side = `正取已滿<br>可登記候補`; low = true; }
     else { side = '已額滿'; disabled = true; }
+    if (!disabled) allFull = false;
     const checked = keep === k && !disabled ? 'checked' : '';
     return `
       <div class="choice">
@@ -358,6 +437,10 @@ function renderSlots(keep) {
           <span class="side ${low ? 'low' : ''}">${side}</span></label>
       </div>`;
   }).join('');
+  if (allFull) {
+    box.insertAdjacentHTML('beforeend',
+      `<p class="hint">這個場次的正取和候補都已額滿。如需協助，請來電 ${esc(cfg.cities[city].phone)}。</p>`);
+  }
   box.querySelectorAll('input[name=slot]').forEach(el => el.onchange = updateHint);
 }
 
@@ -367,7 +450,7 @@ function updateHint() {
   const slot = (document.querySelector('input[name=slot]:checked') || {}).value;
   const people = Number((document.querySelector('input[name=people]:checked') || {}).value || 1);
   hint.hidden = true;
-  if (!city || !slot) return;
+  if (!city || !slot || !avail) return;
   const i = slotInfo(city, slot);
   if (people > i.left && people <= i.waitLeft) {
     hint.textContent = i.left > 0
