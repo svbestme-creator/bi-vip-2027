@@ -132,6 +132,7 @@
   dd { margin: 0; }
   dd a { color: var(--jade); font-size: 14px; }
   .fixed { padding: 13px 16px; border-radius: 14px; background: var(--celadon); box-shadow: inset 0 0 0 1px var(--jade); }
+  .entry + .entry { margin-top: 28px; }
   .loading { color: var(--muted); padding: 32px 0; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
@@ -181,7 +182,7 @@
 })();
 
 const app = document.getElementById('app');
-let idToken = '', cfg = null, avail = null, booking = null, params = null, editing = false;
+let idToken = '', cfg = null, avail = null, booking = null, bookings = [], params = null, editing = false;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -210,9 +211,22 @@ async function load() {
   app.innerHTML = '<p class="loading">載入中…</p>';
   const r = await api('status');
   if (!r.ok) throw new Error(r.error);
-  cfg = r.config; avail = r.availability; booking = r.booking;
-  if (booking) renderManage();
-  else renderForm(false);
+  cfg = r.config; avail = r.availability; bookings = r.bookings || [];
+  const urlCity = linkCity();
+  if (urlCity) {
+    const b = bookings.find(x => x.city === urlCity);
+    if (b) renderManage([b]); else renderForm(false);
+  } else if (bookings.length) {
+    renderManage(bookings);
+  } else {
+    renderForm(false);
+  }
+}
+
+// 連結上帶的場次（kh／tc／tp），沒有帶或不正確時回傳空字串
+function linkCity() {
+  const c = params.get('city');
+  return cfg.cities[c] ? c : '';
 }
 
 /* ---------- 加入好友 ---------- */
@@ -247,10 +261,10 @@ function renderForm(isEdit) {
   editing = isEdit;
   const urlCity = params.get('city');
   const pre = isEdit ? booking
-    : { city: cfg.cities[urlCity] ? urlCity : '', slot: '', name: '', phone: '', people: 1 };
+    : { city: cfg.cities[urlCity] && !bookings.some(b => b.city === urlCity) ? urlCity : '', slot: '', name: bookings[0] ? bookings[0].name : '', phone: bookings[0] ? bookings[0].phone : '', people: 1 };
   // 連結有帶 city（或正在修改既有報名）時，鎖定場次，不讓客人更換
   const lockedCity = isEdit ? booking.city : (cfg.cities[urlCity] ? urlCity : '');
-  const noBookingNote = !isEdit && params.get('mode') === 'manage'
+  const noBookingNote = !isEdit && params.get('mode') === 'manage' && !bookings.length
     ? '<p class="banner">目前沒有您的報名資料，可以直接在下方報名。</p>' : '';
 
   app.innerHTML = `
@@ -268,14 +282,16 @@ function renderForm(isEdit) {
       <section class="block">
         <h2>選擇場次</h2>
         <fieldset><legend class="sr">場次</legend><div class="choices">
-          ${Object.entries(cfg.cities).map(([k, c]) => `
+          ${Object.entries(cfg.cities).map(([k, c]) => {
+            const booked = bookings.some(b => b.city === k);
+            return `
             <div class="choice">
-              <input type="radio" name="city" id="c-${k}" value="${k}" ${pre.city === k ? 'checked' : ''}>
+              <input type="radio" name="city" id="c-${k}" value="${k}" ${pre.city === k ? 'checked' : ''} ${booked ? 'disabled' : ''}>
               <label for="c-${k}"><span>
                 <span class="main">${esc(c.name)}　${esc(c.dateLabel)}</span>
                 <span class="sub">${esc(c.store)}</span>
-              </span></label>
-            </div>`).join('')}
+              </span>${booked ? '<span class="side">已報名</span>' : ''}</label>
+            </div>`; }).join('')}
         </div></fieldset>
       </section>`}
 
@@ -312,7 +328,7 @@ function renderForm(isEdit) {
   const f = document.getElementById('f');
   f.querySelectorAll('input[name=city]').forEach(el => el.onchange = () => { renderSlots(''); updateHint(); });
   f.querySelectorAll('input[name=people]').forEach(el => el.onchange = updateHint);
-  if (isEdit) document.getElementById('back').onclick = renderManage;
+  if (isEdit) document.getElementById('back').onclick = () => load().catch(e => renderError(e.message));
   renderSlots(pre.slot);
   updateHint();
   f.onsubmit = submitForm;
@@ -412,7 +428,7 @@ function ticketDetails(b) {
   const map = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(c.address.replace(/（.*?）/g, ''));
   return `
     <dl>
-      <div><dt>日期</dt><dd>${esc(c.dateLabel)}　${esc(s.name)} ${esc(s.time)}</dd></div>
+      <div><dt>場次</dt><dd>${esc(c.name)} ${esc(c.dateLabel)}<span class="sub">${esc(s.name)} ${esc(s.time)}</span></dd></div>
       <div><dt>地點</dt><dd>${esc(c.store)}<span class="sub">${esc(c.address)}</span><a href="${map}" target="_blank" rel="noopener">開啟地圖</a></dd></div>
       <div><dt>出席</dt><dd>${b.people} 位</dd></div>
       <div><dt>姓名</dt><dd>${esc(b.name)}</dd></div>
@@ -438,44 +454,51 @@ function renderResult(wasEditing) {
     <button class="btn" type="button" id="close">關閉頁面</button>
     <button class="btn quiet" type="button" id="mine">查看我的報名</button></section>`;
   document.getElementById('close').onclick = () => liff.closeWindow();
-  document.getElementById('mine').onclick = renderManage;
+  document.getElementById('mine').onclick = () => load().catch(e => renderError(e.message));
 }
 
-function renderManage() {
-  const c = cfg.cities[booking.city];
-  const actions = booking.canEdit
-    ? `<p class="sub">報名後 ${cfg.editHours / 24} 天內可以自行修改或取消，期限到 ${esc(booking.editDeadline)}。</p>
-       <button class="btn" type="button" id="edit">修改報名</button>
-       <button class="btn quiet" type="button" id="cancel">取消報名</button>
-       <p class="error" id="err" role="alert"></p>`
-    : `<p class="sub">已超過自行修改的期限。如需修改或取消，請來電${esc(c.store)}。</p>
-       <a class="btn ghost" href="tel:${esc(c.phone.replace(/-/g, ''))}">撥打 ${esc(c.phone)}</a>`;
+function renderManage(list) {
+  const canAddMore = !linkCity() &&
+    Object.keys(cfg.cities).some(k => avail[k].open && !bookings.some(b => b.city === k));
   app.innerHTML = `
     <section class="block">
       <h2>我的報名</h2>
-      <div class="ticket">${stateLine(booking)}${ticketDetails(booking)}</div>
-      ${actions}
+      ${list.map((b, i) => {
+        const c = cfg.cities[b.city];
+        const actions = b.canEdit
+          ? `<p class="sub">報名後 ${cfg.editHours / 24} 天內可以自行修改或取消，期限到 ${esc(b.editDeadline)}。</p>
+             <button class="btn" type="button" data-edit="${i}">修改報名</button>
+             <button class="btn quiet" type="button" data-cancel="${i}">取消報名</button>
+             <p class="error" id="err-${i}" role="alert"></p>`
+          : `<p class="sub">已超過自行修改的期限。如需修改或取消，請來電${esc(c.store)}。</p>
+             <a class="btn ghost" href="tel:${esc(c.phone.replace(/-/g, ''))}">撥打 ${esc(c.phone)}</a>`;
+        return `<div class="entry"><div class="ticket">${stateLine(b)}${ticketDetails(b)}</div>${actions}</div>`;
+      }).join('')}
+      ${canAddMore ? '<button class="btn ghost" type="button" id="more">報名其他場次</button>' : ''}
     </section>`;
-  if (booking.canEdit) {
-    document.getElementById('edit').onclick = () => renderForm(true);
-    document.getElementById('cancel').onclick = cancelBooking;
-  }
+  app.querySelectorAll('[data-edit]').forEach(el => el.onclick = () => {
+    booking = list[el.dataset.edit];
+    renderForm(true);
+  });
+  app.querySelectorAll('[data-cancel]').forEach(el => el.onclick = () =>
+    cancelBooking(list[el.dataset.cancel], el, document.getElementById('err-' + el.dataset.cancel)));
+  const more = document.getElementById('more');
+  if (more) more.onclick = () => renderForm(false);
 }
 
-async function cancelBooking() {
-  if (!confirm('確定要取消這次的報名嗎？')) return;
-  const btn = document.getElementById('cancel'), err = document.getElementById('err');
+async function cancelBooking(b, btn, err) {
+  if (!confirm(`確定要取消${cfg.cities[b.city].name}的報名嗎？`)) return;
   btn.disabled = true;
   btn.textContent = '取消中…';
   try {
-    const r = await api('cancel');
+    const r = await api('cancel', { city: b.city });
     if (!r.ok) throw new Error(r.error);
     app.innerHTML = `
       <section class="block"><div class="ticket">
-        <p class="state">已取消報名</p>
+        <p class="state">已取消${esc(cfg.cities[b.city].name)}報名</p>
         <p>取消通知已經傳到「璧時尚」官方帳號的聊天室。之後如果想參加，歡迎重新報名。</p>
       </div>
-      <button class="btn" type="button" id="again">重新報名</button>
+      <button class="btn" type="button" id="again">返回報名頁</button>
       <button class="btn quiet" type="button" id="close">關閉頁面</button></section>`;
     document.getElementById('again').onclick = () => load().catch(e => renderError(e.message));
     document.getElementById('close').onclick = () => liff.closeWindow();
